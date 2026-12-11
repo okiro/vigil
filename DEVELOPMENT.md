@@ -79,7 +79,7 @@ Add `claude` to watched processes if you want "any open Claude Code = awake" ins
 
 ## UI
 
-Click the menu-bar cup to open the panel: live status, Auto / Always / Off / Timer (stay awake for 30 min – 8 h, then back to Auto, or Off if it was off), active sessions, each a tile with its subagents and background tasks below a hairline (green dot while running, ✓ when done, 5 shown then "+ N more"; hover → ✕ releases the whole session; releasing the last one skips the wind-down), which agents are connected (next to **Activity**, with Connect links), watched-process chips, settings.
+Click the menu-bar cup to open the panel: live status, Auto / Always / Off / Timer (stay awake for 30 min – 8 h, then back to Auto, or Off if it was off), active sessions, each a tile with its subagents and background tasks below a hairline (an icon per kind — sparkle subagent, terminal shell, eye monitor, branch workflow — green while running, ✓ when done, 5 shown then "+ N more"; hover → ✕ releases the whole session; releasing the last one skips the wind-down), which agents are connected (next to **Activity**, with Connect links), watched-process chips, settings.
 
 Wind-down: in Auto, when the last agent finishes, the Mac stays awake for **Stay awake after agents finish** (default 5 min; `graceMinutes`), then the assertion is dropped. A new turn cancels it, **Sleep now** ends it. The lid-closed override isn't held during the wind-down, so closing the lid after the agents finish still sleeps the Mac.
 

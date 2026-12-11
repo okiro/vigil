@@ -511,7 +511,7 @@ private struct NestedSessionRow: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            AgentIcon(codex: isCodex, size: 12).frame(width: 10)
+            AgentIcon(codex: isCodex, size: 12).frame(width: 12)
             Text(isCodex ? "Codex" : "Claude")
                 .font(.caption.weight(.medium))
                 .fixedSize()
@@ -536,7 +536,7 @@ private struct NestedSessionRow: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.leading, 36)
+        .padding(.leading, 35)
         .padding(.trailing, 8)
         .padding(.vertical, 3)
         .help(detail)
@@ -549,7 +549,8 @@ private struct NestedSessionRow: View {
     private var runningAgents: Int { (session.children ?? []).filter { $0.finished == nil }.count }
 }
 
-/// A subagent or background task inside a session's tile: green dot while it runs, ✓ when done.
+/// A subagent or background task inside a session's tile: an icon for its kind (✦ subagent,
+/// terminal for a shell, eye for a monitor), green while it runs; ✓ when done.
 private struct ChildRow: View {
     let child: ChildTask
     let finished: Bool
@@ -558,14 +559,10 @@ private struct ChildRow: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Group {
-                if finished {
-                    Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.green)
-                } else {
-                    Circle().fill(Color.green).frame(width: 6, height: 6)
-                }
-            }
-            .frame(width: 10)
+            Image(systemName: finished ? "checkmark" : symbol)
+                .font(.system(size: finished ? 8 : 9, weight: finished ? .bold : .semibold))
+                .foregroundStyle(.green)
+                .frame(width: 12)
             Text(title)
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
@@ -585,11 +582,22 @@ private struct ChildRow: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.leading, 36)
+        .padding(.leading, 35)
         .padding(.trailing, 8)
         .padding(.vertical, 3)
         .opacity(finished && fadeWhenFinished ? 0.5 : 1)
         .help(child.description.map { "\(title): \($0)" } ?? title)
+    }
+
+    /// What kind of child it is, at a glance; green while it runs.
+    private var symbol: String {
+        switch child.kind {
+        case "subagent": return "sparkle"
+        case "shell":    return "terminal"
+        case "monitor":  return "eye"
+        case "workflow": return "arrow.triangle.branch"
+        default:         return "gearshape"
+        }
     }
 
     private var title: String {
