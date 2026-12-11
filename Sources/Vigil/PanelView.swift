@@ -26,6 +26,7 @@ struct PanelView: View {
         }
         .padding(16)
         .frame(width: 320)
+        .background(WindowFitter())
         .onAppear {
             model.refreshStatus()
             model.tick()
@@ -186,6 +187,49 @@ private struct WindowVisibility: NSViewRepresentable {
             DispatchQueue.main.async { [isVisible] in
                 if isVisible.wrappedValue != visible { isVisible.wrappedValue = visible }
             }
+        }
+    }
+}
+
+/// Keeps the panel's window as tall as the panel. MenuBarExtra grows its window with the content
+/// but doesn't always shrink it (sessions ending, rows leaving), and centers the content in the
+/// extra height: an empty band shows between the menu bar and the panel, and another below it.
+/// Lives in the panel's background, so its frame is the panel's frame.
+private struct WindowFitter: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Fitter() }
+    func updateNSView(_ nsView: NSView, context: Context) { (nsView as? Fitter)?.scheduleFit() }
+
+    final class Fitter: NSView {
+        private var pending = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            scheduleFit()
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            scheduleFit()
+        }
+
+        /// Deferred to after the current layout pass, and coalesced.
+        func scheduleFit() {
+            guard !pending else { return }
+            pending = true
+            DispatchQueue.main.async { [weak self] in
+                self?.pending = false
+                self?.fit()
+            }
+        }
+
+        private func fit() {
+            guard let window, let content = window.contentView else { return }
+            let target = bounds.height + (window.frame.height - content.frame.height)
+            guard bounds.height > 0, abs(window.frame.height - target) > 0.5 else { return }
+            var frame = window.frame
+            frame.origin.y += frame.height - target   // keep the top edge under the menu bar
+            frame.size.height = target
+            window.setFrame(frame, display: true)
         }
     }
 }
