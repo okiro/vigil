@@ -125,6 +125,8 @@ final class VigilModel: NSObject, ObservableObject {
         super.init()
 
         SessionStore.ensureDirectory()
+        // An update that adds hooks: reconnect quietly rather than show "Connect" again.
+        for installer in [HookInstaller.claude, .codex] where installer.needsUpgrade { try? installer.install() }
         refreshStatus()
         tick()
         timer = Timer.scheduledTimer(timeInterval: 3, target: self, selector: #selector(tick), userInfo: nil, repeats: true)

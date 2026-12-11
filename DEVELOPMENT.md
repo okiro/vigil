@@ -58,11 +58,20 @@ xcrun notarytool store-credentials vigil-notary --apple-id <your Apple ID> --tea
 
 | Source | Signal | Precision |
 |---|---|---|
-| Claude Code hooks | `UserPromptSubmit` → awake, `Stop` / `StopFailure` (API error) / `SessionEnd` → release (`Stop` holds while background agents, workflows, shells or monitors still run — their report starts a new turn) | Exact, per session |
-| Codex hooks (`~/.codex/hooks.json`) | `UserPromptSubmit` → awake, `Stop` / `Interrupt` (Esc) / `SessionEnd` → release. Codex shows "Hooks need review" once; cmux's Codex wrapper skips that with `--dangerously-bypass-hook-trust`. Codex clamps some hook timeouts to 3 s, so Vigil asks for 3. | Exact, per session |
+| Claude Code hooks | `UserPromptSubmit` → awake, `Stop` / `StopFailure` (API error) / `SessionEnd` → release (`Stop` holds while background agents, workflows, shells or monitors still run — their report starts a new turn). `SubagentStart` / `SubagentStop` and `PreToolUse` on the Agent tool only feed the session's list of children (see below). | Exact, per session |
+| Codex hooks (`~/.codex/hooks.json`) | `UserPromptSubmit` → awake, `Stop` / `Interrupt` (Esc) / `SessionEnd` → release; `SubagentStart` / `SubagentStop` list its subagents (type `default`, no description, shown as "Subagent"). Codex shows "Hooks need review" once; cmux's Codex wrapper skips that with `--dangerously-bypass-hook-trust`. Codex clamps some hook timeouts to 3 s, so Vigil asks for 3. | Exact, per session |
 | Process watch | Any command line naming a pattern as a program or argument, ignoring directories in paths and idle servers (`app-server`, `mcp-server` — e.g. the VS Code Codex extension or the Claude Code Codex plugin) (default: `codex`, `aider`, `ollama runner`; connecting Codex removes `codex`, disconnecting adds it back) | Coarse: "running" ≠ "working" |
 
-Hooks run `Vigil hook start|stop` (Claude Code) or `Vigil hook start|stop codex`; the record's `agent` field labels the session in the panel.
+Hooks run `Vigil hook start|stop` (Claude Code) or `Vigil hook start|stop codex`; the record's `agent` field labels the session in the panel. A session started with `claude --agent <name>` gets `agent_type` in its hook input, saved as `agentType` and shown as a tag after the project name.
+
+Children: each session record keeps `children`, shown inside the session's tile in the panel (Claude Code: subagents, shells, monitors, workflows; Codex: subagents).
+- `Vigil hook subagent-start|subagent-stop` adds a subagent (`agent_id`, `agent_type`) or marks it finished.
+- `SubagentStart` has no description, so `Vigil hook tool` (`PreToolUse`, matcher `Agent`) queues the Agent call's `description`; the next `SubagentStart` of the same type takes it (`pendingAgents`, dropped after 2 min if the call never starts).
+- A `Stop` that holds for background work syncs `background_tasks` into `children` (adds shells and monitors, marks what stopped running as finished) and sets `waiting`, so the subtitle reads "waiting for N tasks". A background task's report reaches Claude as a `UserPromptSubmit` whose prompt is `<task-notification>` blocks (`task-id`, `status`): that marks the shell or monitor finished right away, and doesn't count as a new prompt (timer, `prompt` and children stay). Subagents ignore it — their notification can come while they only pause.
+- Finished children show "✓ done" for 30 s, then leave the tile; in the wind-down the faded tile lists everything that finished during the last turn. Finished children stay in the record (the 20 most recent) but the panel only shows those that finished during the current turn: a subagent that pauses for its own background work gets `SubagentStop`, and `SubagentStart` again on resuming, and finds its entry (description, start time) again. `SubagentStop`'s `background_tasks` lists the whole session's tasks, not the subagent's own, so a pause can't be told apart from a finish.
+- Hooks of one session can fire at once (parallel subagents), so they read-modify-write the record under `flock` on `sessions/.lock` (`SessionStore.update`).
+- Nesting: a session whose agent process descends from another session's process (Claude running `codex exec` or `claude -p`) is drawn inside that session's tile, with its logo, the first line of its prompt (`prompt`, 120 chars) and "+N agents" (`SessionStore.nesting`, re-checked on every render). A run started with `&`/`nohup` whose shell has exited is reparented to launchd and shows as its own tile.
+- An update that adds hooks reconnects quietly at launch (`HookInstaller.needsUpgrade`) when the previous version's hooks are there.
 
 Safety nets for hook sessions: a session is dropped if its agent process exits, or 6 h after its last prompt (covers Esc-interrupted turns, where `Stop` doesn't fire). You can also click a session in the menu to release it.
 
@@ -70,7 +79,7 @@ Add `claude` to watched processes if you want "any open Claude Code = awake" ins
 
 ## UI
 
-Click the menu-bar cup to open the panel: live status, Auto / Always / Off / Timer (stay awake for 30 min – 8 h, then back to Auto, or Off if it was off), active sessions (hover → ✕ to release; releasing the last one skips the wind-down), which agents are connected (next to **Activity**, with Connect links), watched-process chips, settings.
+Click the menu-bar cup to open the panel: live status, Auto / Always / Off / Timer (stay awake for 30 min – 8 h, then back to Auto, or Off if it was off), active sessions, each a tile with its subagents and background tasks below a hairline (green dot while running, ✓ when done, 5 shown then "+ N more"; hover → ✕ releases the whole session; releasing the last one skips the wind-down), which agents are connected (next to **Activity**, with Connect links), watched-process chips, settings.
 
 Wind-down: in Auto, when the last agent finishes, the Mac stays awake for **Stay awake after agents finish** (default 5 min; `graceMinutes`), then the assertion is dropped. A new turn cancels it, **Sleep now** ends it. The lid-closed override isn't held during the wind-down, so closing the lid after the agents finish still sleeps the Mac.
 
@@ -100,6 +109,6 @@ No assertion can stop clamshell sleep, so `LidGuard` sets `pmset -a disablesleep
 
 ## Files
 
-- `~/Library/Application Support/Vigil/sessions/*.json` — one file per active Claude Code or Codex turn
+- `~/Library/Application Support/Vigil/sessions/*.json` — one file per active Claude Code or Codex turn, with its subagents and background tasks; `.lock` serializes the hooks' writes
 - `Resources/AgentIcons/` — Claude and OpenAI logos for session rows (Lobe Icons, MIT; vector PDFs, see its README)
 - `Sources/Vigil/` — `SleepGuard` (assertion), `LidGuard` (lid-closed override), `Hook` (hook entry point), `SessionStore`, `ProcessWatcher`, `HookInstaller`, `VigilModel` (state), `Updater` (Sparkle), `VigilApp` + `PanelView` (SwiftUI UI)

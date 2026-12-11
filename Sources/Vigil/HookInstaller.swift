@@ -9,7 +9,8 @@ struct HookInstaller {
     let agent: String?
     /// Seconds; Codex clamps some events to 3 and warns at every start if asked for more.
     private let timeout: Int
-    private let events: [(event: String, action: String)]
+    /// `matcher` limits a tool event to some tools (Claude Code only).
+    private let events: [(event: String, action: String, matcher: String?)]
 
     static let claude = HookInstaller(
         name: "Claude Code",
@@ -17,10 +18,14 @@ struct HookInstaller {
         agent: nil,
         timeout: 5,
         events: [
-            ("UserPromptSubmit", "start"),
-            ("Stop", "stop"),
-            ("StopFailure", "stop"),   // fires instead of `Stop` when an API error ends the turn
-            ("SessionEnd", "stop"),
+            ("UserPromptSubmit", "start", nil),
+            ("Stop", "stop", nil),
+            ("StopFailure", "stop", nil),   // fires instead of `Stop` when an API error ends the turn
+            ("SessionEnd", "stop", nil),
+            // Subagents, listed under their session; the Agent call carries the description.
+            ("PreToolUse", "tool", "Agent"),
+            ("SubagentStart", "subagent-start", nil),
+            ("SubagentStop", "subagent-stop", nil),
         ]
     )
 
@@ -30,10 +35,13 @@ struct HookInstaller {
         agent: "codex",
         timeout: 3,
         events: [
-            ("UserPromptSubmit", "start"),
-            ("Stop", "stop"),
-            ("Interrupt", "stop"),     // Esc ends the turn without a `Stop`
-            ("SessionEnd", "stop"),
+            ("UserPromptSubmit", "start", nil),
+            ("Stop", "stop", nil),
+            ("Interrupt", "stop", nil),     // Esc ends the turn without a `Stop`
+            ("SessionEnd", "stop", nil),
+            // Subagents (`spawn_agent`); Codex sends no description for them.
+            ("SubagentStart", "subagent-start", nil),
+            ("SubagentStop", "subagent-stop", nil),
         ]
     )
 
@@ -71,6 +79,16 @@ struct HookInstaller {
         }
     }
 
+    /// Connected by an older Vigil that installed fewer hooks: `install()` again adds the new ones.
+    var needsUpgrade: Bool {
+        guard !isInstalled, let root = try? load(), let hooks = root["hooks"] as? [String: Any] else { return false }
+        return events.contains { entry in
+            (hooks[entry.event] as? [[String: Any]] ?? []).contains { group in
+                (group["hooks"] as? [[String: Any]] ?? []).contains { $0["command"] as? String == command(entry.action) }
+            }
+        }
+    }
+
     func install() throws { try modify(adding: true) }
     func uninstall() throws { try modify(adding: false) }
 
@@ -101,7 +119,9 @@ struct HookInstaller {
                 return g
             }
             if adding {
-                groups.append(["hooks": [["type": "command", "command": command(entry.action), "timeout": timeout]]])
+                var group: [String: Any] = ["hooks": [["type": "command", "command": command(entry.action), "timeout": timeout]]]
+                if let matcher = entry.matcher { group["matcher"] = matcher }
+                groups.append(group)
             }
             if groups.isEmpty { hooks.removeValue(forKey: entry.event) } else { hooks[entry.event] = groups }
         }

@@ -281,7 +281,7 @@ private struct ActivitySection: View {
                 ConnectionStatus()
             }
             if model.isWindingDown {
-                ForEach(model.finishedSessions) { SessionRow(session: $0, finished: true) }
+                SessionList(sessions: model.finishedSessions, finished: true)
                 ForEach(model.finishedProcesses, id: \.self) { ProcessRow(name: $0, finished: true) }
             } else if model.sessions.isEmpty && model.processes.isEmpty {
                 Label(model.mode == .automatic ? "No agents working" : "Detection paused", systemImage: "moon.stars")
@@ -290,7 +290,7 @@ private struct ActivitySection: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
             } else {
-                ForEach(model.sessions) { SessionRow(session: $0) }
+                SessionList(sessions: model.sessions)
                 ForEach(model.processes, id: \.self) { ProcessRow(name: $0) }
             }
         }
@@ -333,20 +333,82 @@ private struct ConnectionStatus: View {
     }
 }
 
+/// Top-level sessions; one started from inside another (Claude running `codex exec`) goes into its tile.
+private struct SessionList: View {
+    let sessions: [SessionRecord]
+    var finished = false
+
+    var body: some View {
+        let parents = SessionStore.nesting(sessions)
+        ForEach(sessions.filter { parents[$0.id] == nil }) { session in
+            SessionRow(session: session, finished: finished,
+                       nested: sessions.filter { parents[$0.id] == session.id })
+        }
+    }
+}
+
+/// A session as one rounded tile: the session on top, then its subagents and background tasks
+/// below a hairline, lined up with the session's text. Releasing the session frees the whole group.
 private struct SessionRow: View {
     @EnvironmentObject private var model: VigilModel
     let session: SessionRecord
     var finished = false
+    /// Sessions started from inside this one, e.g. a `codex exec` Claude ran.
+    var nested: [SessionRecord] = []
     @State private var hovering = false
 
+    /// More than this and the rest collapse into "+ N more".
+    private static let maxChildren = 5
+    /// How long a finished child stays as "✓ done" before it leaves the tile.
+    private static let doneLinger: TimeInterval = 30
+
     var body: some View {
+        // Re-checked every few seconds so finished children leave on time.
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            tile(now: context.date)
+        }
+    }
+
+    private func tile(now: Date) -> some View {
+        let children = children(now: now)
+        return VStack(spacing: 0) {
+            header
+            if !children.isEmpty || !nested.isEmpty {
+                Divider().opacity(0.6)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(nested) { NestedSessionRow(session: $0, finished: finished) }
+                    ForEach(children.prefix(Self.maxChildren)) { child in
+                        ChildRow(child: child, finished: finished || child.finished != nil, fadeWhenFinished: !finished)
+                    }
+                    if children.count > Self.maxChildren {
+                        Text("+ \(children.count - Self.maxChildren) more")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 53)
+                            .padding(.vertical, 3)
+                    }
+                }
+                .padding(.vertical, 3)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(hovering && !finished ? 0.08 : 0.04)))
+        .opacity(finished ? 0.5 : 1)
+        .onHover { hovering = $0 }
+    }
+
+    private var header: some View {
         HStack(spacing: 10) {
             AgentIcon(codex: isCodex)
             VStack(alignment: .leading, spacing: 1) {
-                Text(URL(fileURLWithPath: session.cwd).lastPathComponent)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(1)
-                Text((isCodex ? "Codex" : "Claude") + " · " + (session.cwd as NSString).abbreviatingWithTildeInPath)
+                HStack(spacing: 5) {
+                    Text(URL(fileURLWithPath: session.cwd).lastPathComponent)
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                    if let agentType = session.agentType {
+                        AgentTypeBadge(name: agentType)
+                    }
+                }
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -370,12 +432,154 @@ private struct SessionRow: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(hovering && !finished ? 0.08 : 0.04)))
-        .opacity(finished ? 0.5 : 1)
-        .onHover { hovering = $0 }
+    }
+
+    /// Running first, oldest on top; then the ones that just finished, most recent first.
+    /// In the wind-down, everything that finished during the last turn.
+    private func children(now: Date) -> [ChildTask] {
+        let all = (session.children ?? []).filter { child in
+            guard let end = child.finished else { return true }
+            return finished ? end >= session.started : now.timeIntervalSince(end) < Self.doneLinger
+        }
+        let running = all.filter { $0.finished == nil }.sorted { $0.started < $1.started }
+        let done = all.filter { $0.finished != nil }.sorted { $0.finished! > $1.finished! }
+        return running + done
+    }
+
+    /// "Claude · waiting for 2 tasks" once the turn has ended and only its background work runs on.
+    private var subtitle: String {
+        let app = isCodex ? "Codex" : "Claude"
+        let running = (session.children ?? []).filter { $0.finished == nil }.count
+        if session.waiting == true && running > 0 && !finished {
+            return "\(app) · waiting for \(running) task\(running == 1 ? "" : "s")"
+        }
+        return app + " · " + (session.cwd as NSString).abbreviatingWithTildeInPath
     }
 
     private var isCodex: Bool { session.agent == "codex" }
+}
+
+/// Another agent's session inside this tile: its logo, name and prompt, with its own timer.
+/// Its own subagents aren't listed, only counted ("+2 agents").
+private struct NestedSessionRow: View {
+    let session: SessionRecord
+    let finished: Bool
+
+    var body: some View {
+        HStack(spacing: 7) {
+            AgentIcon(codex: isCodex, size: 12).frame(width: 10)
+            Text(isCodex ? "Codex" : "Claude")
+                .font(.caption.weight(.medium))
+                .fixedSize()
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if runningAgents > 0 && !finished {
+                Text("+\(runningAgents) agent\(runningAgents == 1 ? "" : "s")")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .fixedSize()
+            }
+            if finished {
+                Text("done").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(session.started, style: .timer)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.leading, 36)
+        .padding(.trailing, 8)
+        .padding(.vertical, 3)
+        .help(detail)
+    }
+
+    private var isCodex: Bool { session.agent == "codex" }
+
+    private var detail: String { session.prompt ?? URL(fileURLWithPath: session.cwd).lastPathComponent }
+
+    private var runningAgents: Int { (session.children ?? []).filter { $0.finished == nil }.count }
+}
+
+/// A subagent or background task inside a session's tile: green dot while it runs, ✓ when done.
+private struct ChildRow: View {
+    let child: ChildTask
+    let finished: Bool
+    /// Off when the whole tile is already faded (the wind-down).
+    var fadeWhenFinished = true
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Group {
+                if finished {
+                    Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.green)
+                } else {
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
+                }
+            }
+            .frame(width: 10)
+            Text(title)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .fixedSize()
+            if let description = child.description {
+                Text(description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            if finished {
+                Text("done").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(child.started, style: .timer)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.leading, 36)
+        .padding(.trailing, 8)
+        .padding(.vertical, 3)
+        .opacity(finished && fadeWhenFinished ? 0.5 : 1)
+        .help(child.description.map { "\(title): \($0)" } ?? title)
+    }
+
+    private var title: String {
+        switch child.kind {
+        case "subagent":
+            // Codex calls its only built-in type "default".
+            guard let type = child.type, type != "default" else { return "Subagent" }
+            return AgentTypeBadge.shortName(type)
+        case "shell":    return "Shell"
+        default:         return child.kind.prefix(1).uppercased() + child.kind.dropFirst()
+        }
+    }
+}
+
+/// The custom agent a session runs as (`claude --agent reviewer`), as a small tag after the project name.
+/// Plugin agents come as "plugin:agent"; the agent's own name is enough here.
+private struct AgentTypeBadge: View {
+    let name: String
+
+    var body: some View {
+        Text(Self.shortName(name))
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(Color.primary.opacity(0.08)))
+            .fixedSize()
+            .help("Running as the \(name) agent")
+    }
+
+    static func shortName(_ name: String) -> String {
+        name.split(separator: ":").last.map(String.init) ?? name
+    }
 }
 
 /// "✓ Done" on a row that finished, shown during the wind-down.
